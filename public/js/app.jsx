@@ -1,0 +1,105 @@
+window.AppRoot = function AppRoot() {
+  const [activeView, setActiveView] = React.useState('home'); // 'home' | 'cinehint' | 'vowelvanish'
+  const [movies, setMovies] = React.useState(window.CINE_MOVIES || []);
+  const [session, setSession] = React.useState({ total_score: 0, current_streak: 0, games_played: 0, best_streak: 0 });
+  const [isStatsOpen, setIsStatsOpen] = React.useState(false);
+
+  // Initialize Session on Load
+  const initSession = React.useCallback(() => {
+    const savedSessId = localStorage.getItem('cineguess_session_id') || '';
+    fetch('./api/session/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: savedSessId })
+    })
+    .then(r => r.json())
+    .then(data => {
+      if (data.ok && data.session) {
+        setSession(data.session);
+        localStorage.setItem('cineguess_session_id', data.session.session_id);
+      }
+    })
+    .catch(err => console.warn('Session init error:', err));
+  }, []);
+
+  // Fetch Movie Database from API if available
+  React.useEffect(() => {
+    initSession();
+    fetch('./api/movies')
+      .then(r => r.json())
+      .then(data => {
+        if (data.ok && data.movies && data.movies.length > 0) {
+          setMovies(data.movies);
+        }
+      })
+      .catch(err => console.warn('Movies API fetch error, fallback to local data:', err));
+  }, [initSession]);
+
+  return (
+    <div className="min-h-screen flex flex-col justify-between selection:bg-amber-500 selection:text-slate-950">
+      <div>
+        {/* Top Navigation */}
+        <window.Navbar 
+          activeGame={activeView !== 'home'}
+          onNavigate={(view) => setActiveView(view)}
+          onOpenStats={() => setIsStatsOpen(true)}
+          stats={session}
+        />
+
+        {/* Global Top Sponsor Ad Banner */}
+        <window.AdBanner type="banner" />
+
+        {/* Main Content Router */}
+        <main className="py-4">
+          {activeView === 'home' && (
+            <window.GameCardSelector 
+              onSelectGame={(gameKey) => setActiveView(gameKey)} 
+            />
+          )}
+
+          {activeView === 'cinehint' && (
+            <window.CineHintGame 
+              movies={movies}
+              session={session}
+              onStatsUpdated={initSession}
+              onBack={() => setActiveView('home')}
+            />
+          )}
+
+          {activeView === 'vowelvanish' && (
+            <window.VowelVanishGame 
+              movies={movies}
+              session={session}
+              onStatsUpdated={initSession}
+              onBack={() => setActiveView('home')}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Footer */}
+      <footer className="border-t border-slate-900 bg-slate-950/80 py-8 text-center text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-2">
+            <span className="font-serif-cinzel font-bold text-slate-300">CINEGUESS</span>
+            <span>• Movie Party Games & Trivia Portal</span>
+          </div>
+          <div className="flex items-center gap-4 text-slate-400">
+            <span>Modular Architecture Ready for Ads & Sessions</span>
+            <span>•</span>
+            <button onClick={() => setIsStatsOpen(true)} className="hover:text-amber-400 underline">
+              View Stats & Leaderboard
+            </button>
+          </div>
+        </div>
+      </footer>
+
+      {/* Statistics & Leaderboard Modal */}
+      <window.StatsModal 
+        isOpen={isStatsOpen}
+        onClose={() => setIsStatsOpen(false)}
+        stats={session}
+      />
+    </div>
+  );
+};
