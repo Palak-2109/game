@@ -1,5 +1,15 @@
 window.AppRoot = function AppRoot() {
-  const [activeView, setActiveView] = React.useState('home'); // 'home' | 'cinehint' | 'vowelvanish'
+  // Parse initial room and game parameters from URL
+  const initialParams = React.useMemo(() => {
+    const search = new URLSearchParams(window.location.search);
+    return {
+      game: search.get('game') || (search.get('room') ? 'cinehint' : 'home'),
+      room: (search.get('room') || '').toUpperCase()
+    };
+  }, []);
+
+  const [activeView, setActiveView] = React.useState(initialParams.game);
+  const [initialRoomCode, setInitialRoomCode] = React.useState(initialParams.room);
   const [movies, setMovies] = React.useState(window.CINE_MOVIES || []);
   const [session, setSession] = React.useState({ total_score: 0, current_streak: 0, games_played: 0, best_streak: 0 });
   const [isStatsOpen, setIsStatsOpen] = React.useState(false);
@@ -41,7 +51,13 @@ window.AppRoot = function AppRoot() {
         {/* Top Navigation */}
         <window.Navbar 
           activeGame={activeView !== 'home'}
-          onNavigate={(view) => setActiveView(view)}
+          onNavigate={(view) => {
+            // Clear room URL query on back navigation
+            if (view === 'home' && window.location.search) {
+              window.history.pushState({}, '', window.location.pathname);
+            }
+            setActiveView(view);
+          }}
           onOpenStats={() => setIsStatsOpen(true)}
           stats={session}
         />
@@ -61,8 +77,14 @@ window.AppRoot = function AppRoot() {
             <window.CineHintGame 
               movies={movies}
               session={session}
+              initialRoomCode={initialRoomCode}
               onStatsUpdated={initSession}
-              onBack={() => setActiveView('home')}
+              onBack={() => {
+                if (window.location.search) {
+                  window.history.pushState({}, '', window.location.pathname);
+                }
+                setActiveView('home');
+              }}
             />
           )}
 
@@ -70,8 +92,14 @@ window.AppRoot = function AppRoot() {
             <window.VowelVanishGame 
               movies={movies}
               session={session}
+              initialRoomCode={initialRoomCode}
               onStatsUpdated={initSession}
-              onBack={() => setActiveView('home')}
+              onBack={() => {
+                if (window.location.search) {
+                  window.history.pushState({}, '', window.location.pathname);
+                }
+                setActiveView('home');
+              }}
             />
           )}
         </main>
