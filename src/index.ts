@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 
-// Hardcoded movie database for starter content (3-4 movies as requested)
+// Hardcoded movie database for starter content
 const MOVIES_DATABASE = [
   {
     id: "m1",
@@ -62,7 +62,7 @@ const MOVIES_DATABASE = [
     category: "Classics & Drama",
     director: "Quentin Tarantino",
     hints: [
-      "The lives of two mob hitmen, a boxer, a gangster and his wife, and a pair of diner bandits intertw in four tales of violence and redemption.",
+      "The lives of two mob hitmen, a boxer, a gangster and his wife, and a pair of diner bandits intertwine in four tales of violence and redemption.",
       "Key elements: Glowing mysterious briefcase, Jack Rabbit Slim's twist contest, adrenaline shot to heart, Ezekiel 25:17 passage.",
       "Starring John Travolta, Samuel L. Jackson, and Uma Thurman."
     ],
@@ -207,7 +207,7 @@ function createGameApp(getStorageSql?: () => any) {
     return c.json({ ok: true, message: "Game stats recorded successfully" });
   });
 
-  // Create Multiplayer Room
+  // Create Multiplayer Room (starts in 'lobby' until host starts)
   app.post("/api/room/create", async (c) => {
     const body = await c.req.json().catch(() => ({})) as {
       hostName: string;
@@ -230,8 +230,8 @@ function createGameApp(getStorageSql?: () => any) {
         const sql = getStorageSql();
         sql.exec(
           `INSERT INTO rooms (code, host_id, host_name, game_id, category, timer_duration, current_movie_index, movie_ids_json, status, round_started_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'playing', ?, ?)`,
-          code, body.playerId, body.hostName || "Host", body.gameId || "cinehint", body.category || "ALL", body.timerDuration || 30, JSON.stringify(movieIds), now, now
+           VALUES (?, ?, ?, ?, ?, ?, 0, ?, 'lobby', NULL, ?)`,
+          code, body.playerId, body.hostName || "Host", body.gameId || "cinehint", body.category || "ALL", body.timerDuration || 30, JSON.stringify(movieIds), now
         );
 
         sql.exec(
@@ -254,8 +254,8 @@ function createGameApp(getStorageSql?: () => any) {
       timer_duration: body.timerDuration || 30,
       current_movie_index: 0,
       movie_ids: movieIds,
-      status: 'playing',
-      round_started_at: now,
+      status: "lobby",
+      round_started_at: null,
       winner_name: null,
       created_at: now
     });
@@ -320,6 +320,50 @@ function createGameApp(getStorageSql?: () => any) {
     return c.json({ ok: true, roomCode: code });
   });
 
+  // Start Game from Lobby (Host action)
+  app.post("/api/room/start", async (c) => {
+    const body = await c.req.json().catch(() => ({})) as {
+      roomCode: string;
+      playerId: string;
+    };
+
+    const code = (body.roomCode || "").toUpperCase().trim();
+    let room: any = null;
+
+    if (getStorageSql) {
+      try {
+        const sql = getStorageSql();
+        const rows = sql.exec(`SELECT * FROM rooms WHERE code = ?`, code).toArray();
+        if (rows.length > 0) room = rows[0];
+      } catch (_) {}
+    }
+
+    if (!room && memoryStore.rooms.has(code)) {
+      room = memoryStore.rooms.get(code);
+    }
+
+    if (!room) return c.json({ ok: false, error: "Room not found" }, 404);
+    if (body.playerId && room.host_id && body.playerId !== room.host_id) {
+      return c.json({ ok: false, error: "Only the host can start the game." }, 403);
+    }
+
+    const now = Date.now();
+    room.status = "playing";
+    room.round_started_at = now;
+    room.winner_name = null;
+
+    if (getStorageSql) {
+      try {
+        getStorageSql().exec(
+          `UPDATE rooms SET status = 'playing', round_started_at = ?, winner_name = NULL WHERE code = ?`,
+          now, code
+        );
+      } catch (_) {}
+    }
+
+    return c.json({ ok: true, status: "playing" });
+  });
+
   // Get Room Live State
   app.get("/api/room/state", (c) => {
     const code = (c.req.query("code") || "").toUpperCase().trim();
@@ -353,11 +397,14 @@ function createGameApp(getStorageSql?: () => any) {
     const currentMovieId = movieIds[room.current_movie_index % movieIds.length];
     const movie = MOVIES_DATABASE.find((m) => m.id === currentMovieId) || MOVIES_DATABASE[0];
 
-    const elapsed = Math.floor((Date.now() - (room.round_started_at || Date.now())) / 1000);
+    const elapsed =
+      room.status === "playing" && room.round_started_at
+        ? Math.floor((Date.now() - room.round_started_at) / 1000)
+        : 0;
     const timeLeft = Math.max(0, room.timer_duration - elapsed);
 
     let status = room.status;
-    if (timeLeft === 0 && status === "playing") {
+    if (status === "playing" && timeLeft === 0) {
       status = "revealed";
       room.status = "revealed";
       if (getStorageSql) {
@@ -423,7 +470,7 @@ function createGameApp(getStorageSql?: () => any) {
     }
 
     if (!room) return c.json({ ok: false, error: "Room not found" }, 404);
-    if (room.status === "revealed") return c.json({ ok: true, correct: false, message: "Round already ended" });
+    if (room.status !== "playing") return c.json({ ok: true, correct: false, message: "Round is not active" });
 
     const movieIds = room.movie_ids || JSON.parse(room.movie_ids_json || "[]");
     const currentMovieId = movieIds[room.current_movie_index % movieIds.length];
@@ -433,7 +480,10 @@ function createGameApp(getStorageSql?: () => any) {
     const actualTitle = movie.title.toLowerCase();
 
     if (userGuess === actualTitle || (actualTitle.includes(userGuess) && userGuess.length >= 4)) {
-      const elapsed = Math.floor((Date.now() - (room.round_started_at || Date.now())) / 1000);
+      const elapsed =
+        room.round_started_at
+          ? Math.floor((Date.now() - room.round_started_at) / 1000)
+          : 0;
       const timeLeft = Math.max(0, room.timer_duration - elapsed);
       const points = 100 + (timeLeft * 5);
 
@@ -565,7 +615,7 @@ export class App extends DurableObject {
           timer_duration INTEGER,
           current_movie_index INTEGER DEFAULT 0,
           movie_ids_json TEXT,
-          status TEXT DEFAULT 'playing',
+          status TEXT DEFAULT 'lobby',
           round_started_at INTEGER,
           winner_name TEXT,
           created_at INTEGER
@@ -606,7 +656,7 @@ export class App extends DurableObject {
     if (url.pathname.includes("/api/")) {
       const apiPath = url.pathname.substring(url.pathname.indexOf("/api/"));
       const targetUrl = new URL(apiPath + url.search, url.origin);
-      
+
       const init: RequestInit & { duplex?: string } = {
         method: request.method,
         headers: request.headers,
@@ -645,14 +695,14 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
-    // Route all /api/* requests to a shared singleton Durable Object for room & session state
+    // Route all /api/* requests to a shared Durable Object instance for room & session state
     if (url.pathname.includes("/api/")) {
       const id = env.APP.idFromName("cineguess-global-rooms");
       const stub = env.APP.get(id);
       return stub.fetch(request);
     }
 
-    // Serve static frontend assets from ./public
+    // Serve static frontend files from ./public
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
